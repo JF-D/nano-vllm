@@ -3,12 +3,20 @@ from torch import nn
 import torch.distributed as dist
 from transformers import Qwen3Config
 
-from nanovllm.layers.activation import SiluAndMul
 from nanovllm.layers.attention import Attention
 from nanovllm.layers.layernorm import RMSNorm
 from nanovllm.layers.linear import QKVParallelLinear, MergedColumnParallelLinear, RowParallelLinear
-from nanovllm.layers.rotary_embedding import get_rope
 from nanovllm.layers.embed_head import VocabParallelEmbedding, ParallelLMHead
+
+from nanovllm.utils.vllm_utils import USE_VLLM_OPS
+
+if USE_VLLM_OPS:
+    from nanovllm.utils.vllm_utils import VllmSiluAndMul, VllmGetRope
+    SiluAndMul = VllmSiluAndMul
+    get_rope = VllmGetRope
+else:
+    from nanovllm.layers.activation import SiluAndMul
+    from nanovllm.layers.rotary_embedding import get_rope
 
 
 class Qwen3Attention(nn.Module):
@@ -82,8 +90,8 @@ class Qwen3Attention(nn.Module):
             q = self.q_norm(q)
             k = self.k_norm(k)
         q, k = self.rotary_emb(positions, q, k)
-        o = self.attn(q, k, v)
-        output = self.o_proj(o.flatten(1, -1))
+        # o = self.attn(q, k, v)
+        output = self.o_proj(q.flatten(1, -1))
         return output
 
 

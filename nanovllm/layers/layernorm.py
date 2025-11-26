@@ -1,5 +1,8 @@
 import torch
 from torch import nn
+from nanovllm.utils.vllm_utils import USE_VLLM_OPS
+if USE_VLLM_OPS:
+    from nanovllm.utils.vllm_utils import vllm_rms_norm, vllm_fused_add_rms_norm
 
 
 class RMSNorm(nn.Module):
@@ -44,7 +47,13 @@ class RMSNorm(nn.Module):
         x: torch.Tensor,
         residual: torch.Tensor | None = None,
     ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
-        if residual is None:
-            return self.rms_forward(x)
+        if USE_VLLM_OPS:
+            if residual is None:
+                return vllm_rms_norm(x, self.weight, self.eps)
+            else:
+                return vllm_fused_add_rms_norm(x, residual, self.weight, self.eps)
         else:
-            return self.add_rms_forward(x, residual)
+            if residual is None:
+                return self.rms_forward(x)
+            else:
+                return self.add_rms_forward(x, residual)

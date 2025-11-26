@@ -10,6 +10,11 @@ from nanovllm.models.qwen3 import Qwen3ForCausalLM
 from nanovllm.layers.sampler import Sampler
 from nanovllm.utils.context import set_context, get_context, reset_context
 from nanovllm.utils.loader import load_model
+from nanovllm.utils.vllm_utils import USE_VLLM_OPS, LogitsProcessors, SamplingMetadata
+
+if USE_VLLM_OPS:
+    from nanovllm.utils.vllm_utils import VllmSampler
+    Sampler = VllmSampler  # noqa: F811
 
 
 class ModelRunner:
@@ -149,7 +154,7 @@ class ModelRunner:
                 if i != seq.num_blocks - 1:
                     end = start + self.block_size
                 else:
-                    end = start + seq.last_block_num_tokens 
+                    end = start + seq.last_block_num_tokens
                 slot_mapping.extend(list(range(start, end)))
         if cu_seqlens_k[-1] > cu_seqlens_q[-1]:    # prefix cache
             block_tables = self.prepare_block_tables(seqs)
@@ -209,9 +214,39 @@ class ModelRunner:
         input_ids, positions = self.prepare_prefill(seqs) if is_prefill else self.prepare_decode(seqs)
         temperatures = self.prepare_sample(seqs) if self.rank == 0 else None
         logits = self.run_model(input_ids, positions, is_prefill)
-        token_ids = self.sampler(logits, temperatures).tolist() if self.rank == 0 else None
+        if self.rank == 0:
+            if USE_VLLM_OPS:
+                sampling_metadata = self._build_sampling_metadata(temperatures)
+                sampled_token_ids = self.sampler(logits, sampling_metadata).sampled_token_ids
+                # Flatten the 2D tensor [num_requests, 1] to 1D list [num_requests]
+                token_ids = sampled_token_ids.squeeze(-1).tolist()
+            else:
+                token_ids = self.sampler(logits, temperatures).tolist()
+        else:
+            token_ids = None
         reset_context()
         return token_ids
+
+    def _build_sampling_metadata(self, temperatures: torch.Tensor):
+
+        return SamplingMetadata(
+            temperature=temperatures,
+            all_greedy=False,
+            all_random=False,
+            top_p=None,
+            top_k=None,
+            generators={},
+            max_num_logprobs=None,
+            no_penalties=True,
+            prompt_token_ids=None,
+            frequency_penalties=torch.zeros_like(temperatures),
+            presence_penalties=torch.zeros_like(temperatures),
+            repetition_penalties=torch.zeros_like(temperatures),
+            output_token_ids=[],
+            bad_words_token_ids={},
+            logitsprocs=LogitsProcessors(),
+            allowed_token_ids_mask=None,
+        )
 
     @torch.inference_mode()
     def capture_cudagraph(self):
